@@ -962,8 +962,8 @@
             const breathe = isRealWebcam ? 0 : Math.sin(animFrame * 0.032) * 3.5;
             const faceX = w * faceNormX + headSwayX;
             const faceY = h * faceNormY + breathe;
-            const blurW = Math.min(w * 0.16, 66);
-            const blurH = Math.min(h * 0.24, 84);
+            const blurW = Math.min(w * 0.27, 120);
+            const blurH = Math.min(h * 0.40, 155);
 
             // 4. Clip Oval Face Area & Apply Heavy Frosted Gaussian Blur
             wCtx.save();
@@ -972,8 +972,8 @@
             wCtx.clip();
 
             wCtx.filter = isNightVision
-                ? 'blur(18px) contrast(130%) sepia(100%) hue-rotate(75deg) saturate(280%)'
-                : 'blur(18px) contrast(120%) brightness(92%)';
+                ? 'blur(26px) contrast(130%) sepia(100%) hue-rotate(75deg) saturate(280%)'
+                : 'blur(26px) contrast(120%) brightness(92%)';
             wCtx.drawImage(offscreenCanvas, 0, 0, w, h);
             wCtx.restore();
 
