@@ -922,6 +922,35 @@
             ctx.fill();
         }
 
+        // ---- MediaPipe face landmark state ----
+        const FACE_OVAL = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+        let facePts = null;
+        let lmLost = 0;
+        let lastVideoTime = -1;
+
+        function updateFaceLandmarks(w, h) {
+            if (!isRealWebcam || !window.faceLandmarker || videoEl.readyState < 2) { facePts = null; return; }
+            if (videoEl.currentTime === lastVideoTime) return;
+            lastVideoTime = videoEl.currentTime;
+            try {
+                const res = window.faceLandmarker.detectForVideo(videoEl, performance.now());
+                if (res && res.faceLandmarks && res.faceLandmarks.length) {
+                    lmLost = 0;
+                    const lm = res.faceLandmarks[0];
+                    if (!facePts || facePts.length !== lm.length) {
+                        facePts = lm.map((p) => ({ x: (1 - p.x) * w, y: p.y * h }));
+                    } else {
+                        for (let i = 0; i < lm.length; i++) {
+                            facePts[i].x += ((1 - lm[i].x) * w - facePts[i].x) * 0.6;
+                            facePts[i].y += (lm[i].y * h - facePts[i].y) * 0.6;
+                        }
+                    }
+                } else if (++lmLost > 12) {
+                    facePts = null;
+                }
+            } catch (e) { /* keep last known points */ }
+        }
+
         function renderWebcamLoop() {
             animFrame++;
             syncWebcamCanvasSize();
@@ -960,28 +989,82 @@
             // 3. Calculate Face Region for Gaussian Blur Masking
             const headSwayX = isRealWebcam ? 0 : Math.sin(animFrame * 0.017) * 5;
             const breathe = isRealWebcam ? 0 : Math.sin(animFrame * 0.032) * 3.5;
-            const faceX = w * faceNormX + headSwayX;
-            const faceY = h * faceNormY + breathe;
-            const blurW = Math.min(w * 0.27, 120);
-            const blurH = Math.min(h * 0.40, 155);
+            let faceX = w * faceNormX + headSwayX;
+            let faceY = h * faceNormY + breathe;
+            let blurW = Math.min(w * 0.31, 135);
+            let blurH = Math.min(h * 0.45, 175);
 
-            // 4. Clip Oval Face Area & Apply Heavy Frosted Gaussian Blur
+            // Real face landmarks (MediaPipe) -> blur follows the actual face shape
+            updateFaceLandmarks(w, h);
+            let facePoly = null;
+            let boxX, boxY, boxW, boxH;
+            if (facePts) {
+                let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+                for (const p of facePts) {
+                    if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+                    if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+                }
+                faceX = (minX + maxX) / 2;
+                faceY = (minY + maxY) / 2;
+                facePoly = FACE_OVAL.map((i) => {
+                    const p = facePts[i];
+                    const dx = p.x - faceX, dy = p.y - faceY;
+                    return { x: faceX + dx * 1.24, y: faceY + dy * (dy < 0 ? 1.38 : 1.2) };
+                });
+                let pminX = 1e9, pmaxX = -1e9, pminY = 1e9, pmaxY = -1e9;
+                for (const p of facePoly) {
+                    if (p.x < pminX) pminX = p.x; if (p.x > pmaxX) pmaxX = p.x;
+                    if (p.y < pminY) pminY = p.y; if (p.y > pmaxY) pmaxY = p.y;
+                }
+                boxX = pminX - 10; boxY = pminY - 10;
+                boxW = (pmaxX - pminX) + 20; boxH = (pmaxY - pminY) + 20;
+            } else {
+                boxX = faceX - blurW - 10;
+                boxY = faceY - blurH - 10;
+                boxW = (blurW + 10) * 2;
+                boxH = (blurH + 10) * 2;
+            }
+
+            // 4. Clip Face Shape & Apply Heavy Frosted Gaussian Blur
             wCtx.save();
             wCtx.beginPath();
-            wCtx.ellipse(faceX, faceY, blurW, blurH, 0, 0, Math.PI * 2);
+            if (facePoly) {
+                const n = facePoly.length;
+                const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+                const m0 = mid(facePoly[n - 1], facePoly[0]);
+                wCtx.moveTo(m0.x, m0.y);
+                for (let i = 0; i < n; i++) {
+                    const p = facePoly[i];
+                    const m = mid(p, facePoly[(i + 1) % n]);
+                    wCtx.quadraticCurveTo(p.x, p.y, m.x, m.y);
+                }
+                wCtx.closePath();
+            } else {
+                wCtx.ellipse(faceX, faceY, blurW, blurH, 0, 0, Math.PI * 2);
+            }
             wCtx.clip();
 
             wCtx.filter = isNightVision
-                ? 'blur(26px) contrast(130%) sepia(100%) hue-rotate(75deg) saturate(280%)'
-                : 'blur(26px) contrast(120%) brightness(92%)';
+                ? 'blur(28px) contrast(130%) sepia(100%) hue-rotate(75deg) saturate(280%)'
+                : 'blur(28px) contrast(120%) brightness(92%)';
             wCtx.drawImage(offscreenCanvas, 0, 0, w, h);
             wCtx.restore();
 
+            // 4b. Landmark dots reading the face shape
+            if (facePts) {
+                const dotColor = isTargetLocked ? 'rgba(255, 60, 60, 0.95)' : (isNightVision ? 'rgba(134, 239, 172, 0.95)' : 'rgba(34, 211, 238, 0.9)');
+                wCtx.fillStyle = dotColor;
+                for (let i = 0; i < facePts.length; i++) {
+                    wCtx.fillRect(facePts[i].x - 0.9, facePts[i].y - 0.9, 1.8, 1.8);
+                }
+                // Brighter dots along the face contour
+                wCtx.fillStyle = '#ffffff';
+                for (const i of FACE_OVAL) {
+                    wCtx.fillRect(facePts[i].x - 1.5, facePts[i].y - 1.5, 3, 3);
+                }
+            }
+
             // 5. Crisp Facial-Recognition Reticle Box around the Blurred Face
-            const boxX = faceX - blurW - 10;
-            const boxY = faceY - blurH - 10;
-            const boxW = (blurW + 10) * 2;
-            const boxH = (blurH + 10) * 2;
             const corner = 14;
 
             wCtx.strokeStyle = isTargetLocked ? '#ff1e1e' : (isNightVision ? '#4ade80' : '#ef4444');
@@ -1013,7 +1096,7 @@
             wCtx.font = 'bold 9px "Share Tech Mono", monospace';
             wCtx.textAlign = 'center';
             wCtx.fillText(
-                isTargetLocked ? 'HEDEF DOĞRULANDI // KİMLİK KİLİTLENDİ' : 'YÜZ ALGILANDI // KİMLİK SANSÜRLENDİ [BLUR]',
+                isTargetLocked ? 'HEDEF DOĞRULANDI // KİMLİK KİLİTLENDİ' : (facePts ? `YÜZ HARİTALANDI // ${facePts.length} NOKTA // SANSÜRLENDİ [BLUR]` : 'YÜZ ALGILANDI // KİMLİK SANSÜRLENDİ [BLUR]'),
                 faceX,
                 boxY - 6
             );
@@ -1181,6 +1264,25 @@
                 lockHud.className = 'text-cyan-400';
             }
             playGlitchSound();
+        }
+    </script>
+
+    <script type="module">
+        // Face landmark model (MediaPipe) – loads in background; site falls back to the simple blur if it fails
+        const V = '0.10.14';
+        const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+        try {
+            const vision = await import(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${V}/vision_bundle.mjs`);
+            const fileset = await vision.FilesetResolver.forVisionTasks(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${V}/wasm`);
+            const make = (delegate) => vision.FaceLandmarker.createFromOptions(fileset, {
+                baseOptions: { modelAssetPath: MODEL, delegate },
+                runningMode: 'VIDEO',
+                numFaces: 1
+            });
+            try { window.faceLandmarker = await make('GPU'); }
+            catch (e) { window.faceLandmarker = await make('CPU'); }
+        } catch (err) {
+            console.warn('Face landmarker yüklenemedi, basit blur kullanılacak:', err);
         }
     </script>
 </body>
